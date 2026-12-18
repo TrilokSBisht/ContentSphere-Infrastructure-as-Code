@@ -1,0 +1,171 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ContentSphere infrastructure created using AWS CloudFormation
+
+Parameters:
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Default: ami-0b987af074c2b722b
+    Description: Ubuntu AMI ID valid in the deployment region
+
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues:
+      - t3.micro
+      - t3.small
+      - t2.micro
+
+Resources:
+  # 1. VPC
+  ContentSphereVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: ContentSphere-VPC
+
+  # 2. Public subnet
+  ContentSphereSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref ContentSphereVPC
+      CidrBlock: 10.0.1.0/24
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs ''
+      Tags:
+        - Key: Name
+          Value: ContentSphere-Subnet
+
+  # 3. Internet Gateway and attachment
+  ContentSphereInternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: ContentSphere-IGW
+
+  ContentSphereGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref ContentSphereVPC
+      InternetGatewayId: !Ref ContentSphereInternetGateway
+
+  # 4. Route table and public route
+  ContentSphereRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref ContentSphereVPC
+      Tags:
+        - Key: Name
+          Value: ContentSphere-RouteTable
+
+  ContentSpherePublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: ContentSphereGatewayAttachment
+    Properties:
+      RouteTableId: !Ref ContentSphereRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref ContentSphereInternetGateway
+
+  ContentSphereSubnetRouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref ContentSphereSubnet
+      RouteTableId: !Ref ContentSphereRouteTable
+
+  # 5. Security group: HTTP only; SSH is intentionally not opened to the internet
+  ContentSphereSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow inbound HTTP traffic to ContentSphere
+      VpcId: !Ref ContentSphereVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: ContentSphere-SG
+
+  # 6. EC2 instance
+  ContentSphereEC2:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref ContentSphereSubnet
+      SecurityGroupIds:
+        - !GetAtt ContentSphereSecurityGroup.GroupId
+      Tags:
+        - Key: Name
+          Value: ContentSphere-EC2
+
+  # 7. Elastic IP and association
+  ContentSphereElasticIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: ContentSphere-EIP
+
+  ContentSphereElasticIPAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      InstanceId: !Ref ContentSphereEC2
+      AllocationId: !GetAtt ContentSphereElasticIP.AllocationId
+
+  # 8. S3 bucket
+  ContentSphereBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'contentsphere-${AWS::AccountId}-${AWS::Region}-cf'
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+Outputs:
+  VPCId:
+    Description: ContentSphere VPC ID
+    Value: !Ref ContentSphereVPC
+
+  SubnetId:
+    Description: ContentSphere subnet ID
+    Value: !Ref ContentSphereSubnet
+
+  InternetGatewayId:
+    Description: ContentSphere Internet Gateway ID
+    Value: !Ref ContentSphereInternetGateway
+
+  RouteTableId:
+    Description: ContentSphere route table ID
+    Value: !Ref ContentSphereRouteTable
+
+  SecurityGroupId:
+    Description: ContentSphere security group ID
+    Value: !GetAtt ContentSphereSecurityGroup.GroupId
+
+  EC2InstanceId:
+    Description: ContentSphere EC2 instance ID
+    Value: !Ref ContentSphereEC2
+
+  ElasticIP:
+    Description: ContentSphere Elastic IP address
+    Value: !Ref ContentSphereElasticIP
+
+  S3BucketName:
+    Description: ContentSphere S3 bucket name
+    Value: !Ref ContentSphereBucket
